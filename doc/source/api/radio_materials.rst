@@ -99,6 +99,10 @@ material.
     :members:
     :exclude-members: traverse, to_string, sample, eval, pdf
 
+.. autofunction:: sionna.rt.register_radio_material
+
+.. autofunction:: sionna.rt.register_itu_radio_material
+
 
 Scattering Patterns
 -------------------
