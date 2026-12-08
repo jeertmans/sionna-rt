@@ -1164,20 +1164,31 @@ Tracing paths can be done as for the previous example.
 Registering Custom Radio Materials Before Loading Scenes
 ********************************************************
 
-When loading scene files (e.g. exported from Blender), shapes may reference custom radio materials or new ITU material names.
-To allow Sionna RT to recognize and assign these materials automatically during scene loading, you can register them prior to calling :func:`~sionna.rt.load_scene`. While it is possible to register a custom radio material by registering a custom BSDF plugin (see above), it is recommended, for simpler use cases, to use the :func:`~sionna.rt.register_radio_material` function to register a :class:`~sionna.rt.RadioMaterialBase` instance or the :func:`~sionna.rt.register_itu_radio_material` function to register a new ITU material.
+When loading scene files (e.g. exported from Blender), shapes may reference
+custom radio materials or new ITU material names.
+To allow Sionna RT to recognize and assign these materials automatically during
+scene loading, you can register them prior to calling
+:func:`~sionna.rt.load_scene`. While it is possible to register a custom radio
+material by registering a custom BSDF plugin (see above), it is recommended, for
+simpler use cases, to use the :func:`~sionna.rt.register_radio_material`
+function to register a :class:`~sionna.rt.RadioMaterialBase` instance or the
+:func:`~sionna.rt.register_itu_radio_material` function to register a new ITU
+material.
 
 Registering Custom RadioMaterial Instances
 ==========================================
 
-You can register a :class:`~sionna.rt.RadioMaterialBase` instance using :func:`~sionna.rt.register_radio_material`:
+You can register a :class:`~sionna.rt.RadioMaterialBase` instance using
+:func:`~sionna.rt.register_radio_material`:
 
 .. code-block:: python
 
     from sionna.rt import RadioMaterial, register_radio_material, load_scene
 
     # Instantiate custom radio material
-    my_mat = RadioMaterial("my_custom_mat", relative_permittivity=5.0, conductivity=0.01)
+    my_mat = RadioMaterial("my_custom_mat",
+                           relative_permittivity=5.0,
+                           conductivity=0.01)
 
     # Register it so scenes can reference "my_custom_mat"
     register_radio_material(my_mat)
@@ -1185,7 +1196,9 @@ You can register a :class:`~sionna.rt.RadioMaterialBase` instance using :func:`~
     # Load scene file referencing "my_custom_mat"
     scene = load_scene("my_scene.xml")
 
-In the scene file (e.g., ``my_scene.xml``), the BSDF node can explicitly use ``type="radio-material"`` (or a generic BSDF type matching the registered material name):
+In the scene file (e.g., ``my_scene.xml``), the BSDF node can explicitly use
+``type="radio-material"`` (or a generic BSDF type matching the registered
+material name):
 
 .. code-block:: xml
 
@@ -1197,16 +1210,56 @@ In the scene file (e.g., ``my_scene.xml``), the BSDF node can explicitly use ``t
         </shape>
     </scene>
 
+The name of a registered material must not start with ``itu_`` or ``itu-``, as
+these prefixes are reserved for ITU radio materials.
+
+Registering Instances of Custom Radio Material Classes
+------------------------------------------------------
+
+A registered material is never added to a scene itself. Instead, every scene
+that references it gets its own copy, built by
+:meth:`~sionna.rt.RadioMaterialBase.clone`. A material can therefore only be
+registered if it can be cloned:
+
+* :class:`~sionna.rt.RadioMaterial`, :class:`~sionna.rt.ITURadioMaterial`, and
+  :class:`~sionna.rt.AbsorberRadioMaterial` can be cloned as is, and so can
+  their subclasses that keep the same constructor arguments.
+* A custom class deriving from :class:`~sionna.rt.RadioMaterialBase` must list,
+  in :attr:`~sionna.rt.RadioMaterialBase.cloned_properties`, the arguments of
+  its constructor, other than ``name``, that are also properties of the
+  material. :meth:`~sionna.rt.RadioMaterialBase.clone` calls the constructor
+  with the current value of these properties.
+* Overriding :meth:`~sionna.rt.RadioMaterialBase.clone` is only needed if the
+  material cannot be rebuilt that way, e.g., because it has a state that is not
+  set through its constructor.
+
+For example, the constructor of the ``EnhancedCustomRadioMaterial`` class
+defined above takes the arguments ``name``, ``g``, and ``color``, and both ``g``
+and ``color`` are properties of the material. A single line makes it possible
+to register instances of this class:
+
+.. code-block:: python
+
+    class EnhancedCustomRadioMaterial(RadioMaterialBase):
+
+        cloned_properties = ("g", "color")
+
+        ...
+
+    register_radio_material(EnhancedCustomRadioMaterial("my_custom_mat", g=0.7))
+
 Registering Custom ITU Radio Materials
 ======================================
 
-To define a new ITU material or update parameters of existing ITU materials, use :func:`~sionna.rt.register_itu_radio_material`:
+To define a new ITU material or update parameters of existing ITU materials, use
+:func:`~sionna.rt.register_itu_radio_material`:
 
 .. code-block:: python
 
     from sionna.rt import register_itu_radio_material, load_scene
 
-    # Register a custom ITU material with frequency parameters (a, b, c, d) and color
+    # Register a custom ITU material with frequency parameters (a, b, c, d)
+    # and color
     register_itu_radio_material(
         "custom_wood",
         {(0.1, 100.0): (2.5, 0.0, 0.005, 1.0)},
@@ -1216,7 +1269,9 @@ To define a new ITU material or update parameters of existing ITU materials, use
     # Load scene referencing "itu_custom_wood"
     scene = load_scene("my_itu_scene.xml")
 
-In the XML scene file, ITU radio materials can be declared using the explicit ``type="itu-radio-material"`` syntax, specifying the ITU material name via the ``type`` property:
+In the XML scene file, ITU radio materials can be declared using the explicit
+``type="itu-radio-material"`` syntax, specifying the ITU material name via the
+``type`` property:
 
 .. code-block:: xml
 
@@ -1230,12 +1285,18 @@ In the XML scene file, ITU radio materials can be declared using the explicit ``
         </shape>
     </scene>
 
-Note that Sionna RT also supports legacy or Blender exported scenes where the BSDF element ID starts with ``itu_`` or ``mat-itu_`` (e.g. ``<bsdf type="diffuse" id="itu_custom_wood"/>``), which is automatically converted to an ITU radio material during scene preprocessing.
+Note that Sionna RT also supports legacy or Blender exported scenes where the
+BSDF element ID starts with ``itu_`` or ``mat-itu_`` (e.g.
+``<bsdf type="diffuse" id="itu_custom_wood"/>``), which is automatically
+converted to an ITU radio material during scene preprocessing.
 
 Multiple Material Customizations Referencing the Same ITU Material Type
 -----------------------------------------------------------------------
 
-Using the explicit XML syntax (``type="itu-radio-material"``), you can define multiple distinct BSDF nodes with unique IDs that all reference the same ITU material type (whether built-in or custom registered), while providing different overrides such as thickness or color:
+Using the explicit XML syntax (``type="itu-radio-material"``), you can define
+multiple distinct BSDF nodes with unique IDs that all reference the same ITU
+material type (whether built-in or custom registered), while providing different
+overrides such as thickness or color:
 
 .. code-block:: xml
 
@@ -1263,12 +1324,16 @@ Using the explicit XML syntax (``type="itu-radio-material"``), you can define mu
 Overriding Material Attributes in Scene Files
 ----------------------------------------------
 
-When scene files are loaded, attributes defined in XML BSDF nodes (such as ``thickness``, ``color``, ``conductivity``, ``relative_permittivity``, etc.) can override the predefined attributes of both built-in ITU materials and registered custom radio materials:
+When scene files are loaded, attributes defined in XML BSDF nodes (such as
+``thickness``, ``color``, ``conductivity``, ``relative_permittivity``, etc.) can
+override the predefined attributes of both built-in ITU materials and registered
+custom radio materials:
 
 .. code-block:: xml
 
     <scene version="2.1.0">
-        <!-- Thickness, conductivity, and color overrides for a registered RadioMaterial -->
+        <!-- Thickness, conductivity, and color overrides for a registered
+             RadioMaterial -->
         <bsdf type="radio-material" id="my_custom_mat">
             <float name="thickness" value="0.25"/>
             <float name="conductivity" value="0.05"/>
@@ -1281,9 +1346,38 @@ When scene files are loaded, attributes defined in XML BSDF nodes (such as ``thi
         </shape>
     </scene>
 
-When overrides are specified:
-* **Blueprint Immutability**: The blueprint instance in :func:`~sionna.rt.register_radio_material` is never mutated. Instead, an independent clone is created specifically for the loaded scene (see :meth:`~sionna.rt.RadioMaterialBase.clone`).
-* **Shallow Cloning & Gradient Sharing**: Material cloning performs shallow cloning: non-overridden properties share the underlying values and arrays/tensors with the origin material. During differentiable ray tracing, gradients from rays interacting with any clone sharing a parameter will accumulate onto that shared parameter. Because each clone is an independent Python object, updating a parameter on one material after an optimizer step updates that instance's attribute reference; to keep other clones synchronized across optimization steps, their attributes must be updated or re-assigned explicitly.
-* **Instance Deduplication & Merging**: Shapes sharing identical material properties share the exact same :class:`~sionna.rt.RadioMaterialBase` instance in memory. This enables Mitsuba's shape merging mechanism (``merge_shapes=True``) to combine them into a single geometry for optimal ray tracing performance.
-* **Naming in the Scene**: If multiple distinct variations of the same material are defined within a scene, each variation is registered under a unique name in ``scene.radio_materials`` (e.g. ``my_custom_mat``, ``my_custom_mat_1``, etc.).
-* **Logging Notifications**: Material registrations and overrides are logged via the ``sionna.rt`` logger at ``INFO`` level, allowing you to easily track created and overridden material instances.
+When a scene uses a registered radio material:
+
+* **The registered material is never modified**: The instance given to
+  :func:`~sionna.rt.register_radio_material` is left untouched. The scene
+  gets its own copy, to which the overrides are applied (see
+  :meth:`~sionna.rt.RadioMaterialBase.clone`).
+* **Shallow Cloning & Gradient Sharing**: Material cloning performs shallow
+  cloning: non-overridden properties share the underlying values and
+  arrays/tensors with the registered material. During differentiable ray
+  tracing, gradients from rays interacting with any clone sharing a parameter
+  will accumulate onto that shared parameter. Because each clone is an
+  independent Python object, updating a parameter on one material after an
+  optimizer step updates that instance's attribute reference; to keep other
+  clones synchronized across optimization steps, their attributes must be
+  updated or re-assigned explicitly.
+* **Instance Deduplication & Merging**: Shapes sharing identical material
+  properties share the exact same :class:`~sionna.rt.RadioMaterialBase`
+  instance in memory. This enables Mitsuba's shape merging mechanism
+  (``merge_shapes=True``) to combine them into a single geometry for optimal
+  ray tracing performance.
+* **Naming in the Scene**: If multiple distinct variations of the same material
+  are defined within a scene, each variation is registered under a unique name
+  in ``scene.radio_materials`` (e.g. ``my_custom_mat``, ``my_custom_mat_1``,
+  etc.).
+* **Logging Notifications**: Material registrations and overrides are logged
+  via the ``sionna.rt`` logger at ``INFO`` level, allowing you to easily track
+  created and overridden material instances.
+* **Supported Overrides**: A ``type="radio-material"`` node can override any
+  property accepted by :meth:`~sionna.rt.RadioMaterialBase.clone` for the
+  registered material, including its ``scattering_pattern`` and the parameters
+  of that pattern; unknown properties raise an error. For visual BSDFs (e.g.,
+  ``diffuse``), only ``color`` (or ``reflectance``/``base_color``),
+  ``thickness``, ``relative_permittivity``, ``conductivity``,
+  ``scattering_coefficient``, and ``xpd_coefficient`` are used, and the other
+  properties are ignored.

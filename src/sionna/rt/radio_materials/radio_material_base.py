@@ -109,13 +109,35 @@ class RadioMaterialBase(mi.BSDF):
             raise ValueError("Color components must be in the range [0, 1]")
         self._color = (float(new_color[0]), float(new_color[1]), float(new_color[2]))
 
-    # pylint: disable=unused-argument
+    #: Names of the constructor arguments, other than ``name``, that are also
+    #: properties of the material. :meth:`clone` reads them to build the new
+    #: material. Set to :py:class:`None` if the material cannot be cloned.
+    cloned_properties: Tuple[str, ...] | None = None
+
     def clone(self,
               name: str | None = None,
               **overrides) -> "RadioMaterialBase":
         r"""
-        Returns a new radio material, identical to this one except for any
-        specified ``overrides``
+        Returns a new radio material of the same class, identical to this
+        one except for any specified ``overrides``
+
+        The new material is built by calling the constructor of the class of
+        this material with ``name`` and the current value of every property
+        listed in :attr:`cloned_properties`, replaced by the value given in
+        ``overrides``, if any. Loading a scene that uses a material registered
+        with :func:`~sionna.rt.register_radio_material` relies on this method,
+        as every scene gets its own clone of the registered material.
+
+        The radio materials of Sionna RT, and their subclasses that keep the
+        same constructor arguments, can be cloned as is. For a custom radio
+        material class:
+
+        * Set :attr:`cloned_properties` if the constructor accepts ``name`` and
+          keyword arguments named after properties of the material. This is
+          all that is needed in most cases.
+        * Override this method only if the material cannot be rebuilt that
+          way, e.g., because it has a state that is not set through its
+          constructor.
 
         This method performs a shallow clone: non-overridden properties
         share their underlying values and arrays/tensors with the origin
@@ -127,17 +149,27 @@ class RadioMaterialBase(mi.BSDF):
         attribute on that instance and does not implicitly re-bind attributes
         on other clones.
 
-        Subclasses that support this operation must override this method.
-        The default implementation is a no-op, consistently with the other
-        methods of this interface (:meth:`sample`, :meth:`eval`, etc.):
-        callers that rely on a working override are responsible for
-        checking the returned value and raising an appropriate error if a
-        subclass does not implement this method.
-
         :param name: Optional new name for the cloned material.
         :param overrides: Keyword arguments specifying properties to override.
+
+        :raises NotImplementedError: If :attr:`cloned_properties` is
+            :py:class:`None`
+        :raises TypeError: If ``overrides`` contains a name that is not
+            listed in :attr:`cloned_properties`
         """
-        return ...
+        if self.cloned_properties is None:
+            raise NotImplementedError(
+                f"Radio material \"{self.name}\" (an instance of"
+                f" {type(self).__name__}) does not support cloning. Set"
+                f" `cloned_properties` on {type(self).__name__} to support"
+                " this."
+            )
+        unknown = sorted(set(overrides) - set(self.cloned_properties))
+        if unknown:
+            raise TypeError(f"Cannot override unknown properties {unknown} of"
+                            f" {type(self).__name__}")
+        kwargs = {p: getattr(self, p) for p in self.cloned_properties}
+        return type(self)(name=name or self.name, **(kwargs | overrides))
 
     @property
     def is_used(self) -> bool:

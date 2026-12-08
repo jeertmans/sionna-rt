@@ -26,6 +26,7 @@ from .constants import DEFAULT_FREQUENCY, DEFAULT_BANDWIDTH, \
                        DEFAULT_TEMPERATURE, \
                        DEFAULT_PREVIEW_BACKGROUND_COLOR
 from .radio_materials import RadioMaterialBase, radio_material_registry
+from .radio_materials.radio_material import RegisteredRadioMaterial
 from .antenna_array import AntennaArray
 from .camera import Camera
 from .preview import Previewer
@@ -67,16 +68,10 @@ class Scene:
         :align: center
 
     :param mi_scene: A Mitsuba scene
-
-    :param radio_material_overrides: Per-shape overrides of registered
-        radio material properties, as returned by
-        :func:`~sionna.rt.scene_utils.process_xml`. Only used internally
-        when loading a scene from an XML file.
     """
 
     def __init__(self, mi_scene: mi.Scene | None = None,
-                 remove_duplicate_vertices: bool = False,
-                 radio_material_overrides: dict | None = None):
+                 remove_duplicate_vertices: bool = False):
 
         # Transmitter antenna array
         self._tx_array = None
@@ -122,8 +117,7 @@ class Scene:
         # instantiated when loading the Mitsuba scene.
         # Note that when the radio material is instantiated, it is added
         # to the this scene.
-        self._load_scene_objects(remove_duplicate_vertices,
-                                 radio_material_overrides or {})
+        self._load_scene_objects(remove_duplicate_vertices)
 
     @property
     def frequency(self):
@@ -1080,26 +1074,18 @@ class Scene:
         else:
             self._receivers[name] = item
 
-    def _load_scene_objects(self, remove_duplicate_vertices: bool,
-                            radio_material_overrides: dict):
+    def _load_scene_objects(self, remove_duplicate_vertices: bool):
         """
         Builds Sionna SceneObject instances from the Mistuba scene
-
-        :param remove_duplicate_vertices: If set to `True`, duplicate
-            vertices are removed from the scene objects.
-
-        :param radio_material_overrides: Per-shape overrides of registered
-            radio material properties, as returned by
-            :func:`~sionna.rt.scene_utils.process_xml`.
         """
 
         # List of shapes
         shapes = self._scene.shapes()
 
-        # Cache of instantiated/cloned materials keyed by (reg_name, canonical_overrides_key)
-        # to ensure shapes sharing identical properties share the exact same
-        # RadioMaterialBase instance.
-        cloned_materials = {}
+        # Clones of the registered radio materials used by the scene, keyed by
+        # registered name and overrides, such that the shapes requesting the
+        # same material share a single instance
+        clones = {}
 
         # Parse all shapes in the scene
         for s in shapes:
@@ -1116,50 +1102,18 @@ class Scene:
                     " material while loading the scene."
                 )
 
-            # Check if this BSDF matches a material registered in radio_material_registry
-            mat_id = bsdf.id()
-            reg_name = None
-            if mat_id in radio_material_registry.list():
-                reg_name = mat_id
-            elif mat_id.startswith("mat-") and mat_id[4:] in radio_material_registry.list():
-                reg_name = mat_id[4:]
-
-            if reg_name is not None:
-                registered_rm = radio_material_registry.get(reg_name)
-                overrides = radio_material_overrides.get(mat_id, {})
-                overrides_key = (reg_name, tuple(sorted(overrides.items())))
-
-                if overrides_key not in cloned_materials:
-                    base_mat_name = reg_name
-                    target_name = self._get_unique_material_name(base_mat_name)
-                    cloned = registered_rm.clone(name=target_name, **overrides)
-                    if not isinstance(cloned, sionna.rt.RadioMaterialBase):
-                        raise NotImplementedError(
-                            f"Radio material \"{reg_name}\" (an"
-                            f" instance of"
-                            f" {type(registered_rm).__name__}) does not"
-                            " support cloning. Implement `clone` on"
-                            f" {type(registered_rm).__name__} to"
-                            " support this."
-                        )
-                    cloned_materials[overrides_key] = cloned
-                    if overrides:
-                        logger.info(
-                            "Registered radio material '%s' (derived from '%s' with overrides: %s)",
-                            cloned.name, reg_name, overrides
-                        )
-                    else:
-                        logger.info(
-                            "Registered radio material '%s' (derived from '%s')",
-                            cloned.name, reg_name
-                        )
-                else:
-                    logger.debug(
-                        "Reusing existing radio material '%s' for shape '%s'",
-                        cloned_materials[overrides_key].name, s.id()
-                    )
-
-                bsdf = cloned_materials[overrides_key]
+            # Replace the placeholders of registered radio materials by clones
+            if isinstance(bsdf, RegisteredRadioMaterial):
+                key = (bsdf.registered_name,
+                       tuple(sorted(bsdf.overrides.items())))
+                if key not in clones:
+                    clones[key] = radio_material_registry.get(key[0]).clone(
+                        name=self._get_unique_material_name(key[0]),
+                        **bsdf.overrides)
+                    logger.info("Registered radio material '%s' (derived from"
+                                " '%s' with overrides: %s)", clones[key].name,
+                                key[0], bsdf.overrides)
+                bsdf = clones[key]
                 s.set_bsdf(bsdf)
 
             if not isinstance(bsdf, sionna.rt.RadioMaterialBase):
@@ -1171,17 +1125,6 @@ class Scene:
                     " or directly use a radio material plugin (e.g.,"
                     " `<bsdf type=\"radio-material\" ...>`)."
                 )
-
-            # In case bsdf is an ITURadioMaterial or Mitsuba plugin instance whose name
-            # is already taken by a different material in the scene, rename it.
-            if self._is_name_used(bsdf.name) and self.get(bsdf.name) is not bsdf:
-                new_name = self._get_unique_material_name(bsdf.name)
-                logger.info(
-                    "Registered radio material '%s' (renamed from '%s' to avoid duplicate material name)",
-                    new_name, bsdf.name
-                )
-                # pylint: disable=protected-access
-                bsdf._name = new_name
 
             # Instantiate the scene object
             scene_object = sionna.rt.SceneObject(mi_mesh=s,
@@ -1393,14 +1336,12 @@ def load_scene_from_string(
     :param remove_duplicate_vertices: If set to `True`, duplicate vertices are
         removed from the scene objects.
     """
-    processed, radio_material_overrides = process_xml(
-        xml_string, merge_shapes=merge_shapes,
-        merge_shapes_exclude_regex=merge_shapes_exclude_regex)
+    processed = process_xml(xml_string, merge_shapes=merge_shapes,
+                        merge_shapes_exclude_regex=merge_shapes_exclude_regex)
     mi_scene = mi.load_string(processed, optimize=False)
 
     return Scene(mi_scene=mi_scene,
-                 remove_duplicate_vertices=remove_duplicate_vertices,
-                 radio_material_overrides=radio_material_overrides)
+                 remove_duplicate_vertices=remove_duplicate_vertices)
 
 
 #

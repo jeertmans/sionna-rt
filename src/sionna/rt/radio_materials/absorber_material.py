@@ -33,6 +33,8 @@ class AbsorberRadioMaterial(RadioMaterialBase):
         when loading a scene to initialize the radio material.
     """
 
+    cloned_properties = ("color",)
+
     def __init__(self,
                  name: str | None = None,
                  color: Tuple[float, float, float] | None = None,
