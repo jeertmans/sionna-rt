@@ -101,7 +101,11 @@ material.
 
 .. autofunction:: sionna.rt.register_radio_material
 
+.. autofunction:: sionna.rt.deregister_radio_material
+
 .. autofunction:: sionna.rt.register_itu_radio_material
+
+.. autofunction:: sionna.rt.deregister_itu_radio_material
 
 
 Scattering Patterns

@@ -30,41 +30,48 @@ radio_material_registry = Registry()
 
 def register_radio_material(rm: RadioMaterialBase) -> None:
     r"""
-    Registers a custom radio material instance to be used when loading scene
-    files
+    Registers a radio material, such that scene files can refer to it by its
+    name
 
     The registered material is never added to a scene itself: every scene
     using it gets its own :meth:`~sionna.rt.RadioMaterialBase.clone` of it.
+    If a material with the same name is already registered, it is replaced.
 
-    :param rm: An instance of :class:`~sionna.rt.RadioMaterialBase` (or a
-        subclass) that can be cloned. Its name must not start with ``"itu_"``
-        or ``"itu-"``, which are reserved for ITU radio materials.
+    :param rm: Radio material to register. Its name must not start with
+        ``"itu_"`` or ``"itu-"``, which are reserved for ITU radio materials.
     """
     if rm.name.startswith(("itu_", "itu-")):
         raise ValueError(f"Cannot register radio material \"{rm.name}\": names"
                          " starting with \"itu_\" or \"itu-\" are reserved"
                          " for ITU radio materials")
+    if type(rm).clone is RadioMaterialBase.clone:
+        raise TypeError(f"Cannot register radio material \"{rm.name}\":"
+                        f" {type(rm).__name__} does not implement `clone()`")
     radio_material_registry.register(rm, rm.name)
 
 
-class RegisteredRadioMaterial(mi.BSDF):
+def deregister_radio_material(name: str) -> None:
+    r"""
+    Removes a radio material registered with
+    :func:`~sionna.rt.register_radio_material`
+
+    Scenes that were already loaded are not affected. Names that are not
+    registered are ignored.
+
+    :param name: Name of the radio material to deregister.
     """
-    Placeholder for a registered radio material, used when loading a scene
+    radio_material_registry.unregister(name)
 
-    It only stores the name of the registered material and the properties to
-    override, and is replaced by a clone of that material by the scene.
-    """
 
-    def __init__(self, props: mi.Properties):
-        super().__init__(props)
-        # Colors are converted to tuples, such that overrides are hashable
-        self.overrides = {
-            k: v if isinstance(v, (bool, int, float, str)) else tuple(v)
-            for k in props.keys() for v in [props[k]]
-        }
-        self.registered_name = self.overrides.pop("registered_name")
+def _load_registered_radio_material(props: mi.Properties) -> RadioMaterialBase:
+    # Instantiates the copy of a registered radio material used by a scene.
+    # The color is the only property that a scene file can override.
+    rm = radio_material_registry.get(props["registered_name"]).clone(props.id())
+    if "color" in props:
+        rm.color = tuple(props["color"])
+    return rm
 
-mi.register_bsdf("registered-radio-material", RegisteredRadioMaterial)
+mi.register_bsdf("registered-radio-material", _load_registered_radio_material)
 
 
 class RadioMaterial(RadioMaterialBase):
@@ -136,10 +143,6 @@ class RadioMaterial(RadioMaterialBase):
         See the :ref:`Developer Guide <dev_custom_scattering_patterns>` for
         more details.
     """
-
-    cloned_properties = ("thickness", "relative_permittivity", "conductivity",
-                         "scattering_coefficient", "xpd_coefficient",
-                         "frequency_update_callback", "color")
 
     # pylint: disable=line-too-long
     def __init__(
@@ -317,35 +320,19 @@ class RadioMaterial(RadioMaterialBase):
             raise ValueError("Not an instance of ScatteringPattern")
         self._scattering_pattern = sp
 
-    def clone(self,
-              name: str | None = None,
-              **overrides) -> "RadioMaterial":
-        r"""
-        Returns a new radio material of the same class, identical to this
-        one except for any specified ``overrides``
-
-        This method extends :meth:`RadioMaterialBase.clone` to handle the
-        scattering pattern, which is not set through a property listed in
-        :attr:`~RadioMaterialBase.cloned_properties`: the clone shares the
-        scattering pattern of this material, unless ``scattering_pattern``
-        is overridden.
-
-        :param name: Optional new name for the cloned material.
-        :param overrides: Keyword arguments specifying properties to override.
-            ``scattering_pattern`` can be set to a
-            :class:`~sionna.rt.ScatteringPattern`, or to the name of a
-            registered scattering pattern, in which case the keyword
-            arguments that are not properties of the material are passed to
-            that scattering pattern.
-        """
-        sp = overrides.pop("scattering_pattern", self.scattering_pattern)
-        if isinstance(sp, str):
-            sp_kwargs = {k: overrides.pop(k) for k in list(overrides)
-                         if k not in self.cloned_properties}
-            sp = scattering_pattern_registry.get(sp)(**sp_kwargs)
-        new = super().clone(name, **overrides)
-        new.scattering_pattern = sp
-        return new
+    def clone(self, name: str | None = None) -> "RadioMaterial":
+        rm = type(self)(
+            name=name or self.name,
+            thickness=self.thickness,
+            relative_permittivity=self.relative_permittivity,
+            conductivity=self.conductivity,
+            scattering_coefficient=self.scattering_coefficient,
+            xpd_coefficient=self.xpd_coefficient,
+            frequency_update_callback=self.frequency_update_callback,
+            color=self.color
+        )
+        rm.scattering_pattern = self.scattering_pattern
+        return rm
 
     @property
     def frequency_update_callback(self):

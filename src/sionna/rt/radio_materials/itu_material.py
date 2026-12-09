@@ -5,7 +5,7 @@
 """ITU radio materials"""
 
 import mitsuba as mi
-from typing import Tuple, Callable, Mapping
+from typing import Tuple, Mapping
 
 from sionna.rt.constants import DEFAULT_THICKNESS
 
@@ -60,9 +60,6 @@ class ITURadioMaterial(RadioMaterial):
     :param color: RGB (red, green, blue) color for the radio material as displayed in the previewer and renderer. Each RGB component must have a value within the range :math:`[0,1]`. If set to :py:class:`None`, then a random color is used.
     :param props: Mitsuba container storing the material properties, and used when loading a scene to initialize the radio material.
     """
-
-    cloned_properties = ("itu_type", "thickness", "scattering_coefficient",
-                         "xpd_coefficient", "color")
 
     # ITU material colors
     ITU_MATERIAL_COLORS = {
@@ -179,13 +176,17 @@ class ITURadioMaterial(RadioMaterial):
         """
         return self._itu_type
 
-    def clone(self,
-              name: str | None = None,
-              **overrides) -> "ITURadioMaterial":
-        # The color follows the ITU material type, unless explicitly set
-        if overrides.get("itu_type", self.itu_type) != self.itu_type:
-            overrides.setdefault("color", None)
-        return super().clone(name, **overrides)
+    def clone(self, name: str | None = None) -> "ITURadioMaterial":
+        rm = type(self)(
+            name=name or self.name,
+            itu_type=self.itu_type,
+            thickness=self.thickness,
+            scattering_coefficient=self.scattering_coefficient,
+            xpd_coefficient=self.xpd_coefficient,
+            color=self.color
+        )
+        rm.scattering_pattern = self.scattering_pattern
+        return rm
 
     def to_string(self) -> str:
         r"""
@@ -210,8 +211,10 @@ def register_itu_radio_material(
     color: tuple[float, float, float] | None = None
 ) -> None:
     r"""
-    Registers a custom ITU radio material or updates an existing ITU material
-    definition
+    Registers a custom ITU radio material, or replaces the definition of an
+    existing one
+
+    Scene files can then refer to it as ``itu_<name>``.
 
     :param name: Name of the ITU radio material to register.
     :param parameters: A mapping of frequency ranges in GHz
@@ -235,3 +238,17 @@ def register_itu_radio_material(
     ITU_MATERIALS_PROPERTIES[name] = parameters
     if color is not None:
         ITURadioMaterial.ITU_MATERIAL_COLORS[name] = color
+
+
+def deregister_itu_radio_material(name: str) -> None:
+    r"""
+    Removes an ITU radio material, e.g., one registered with
+    :func:`~sionna.rt.register_itu_radio_material`
+
+    Scenes that were already loaded are not affected. Names that are not
+    registered are ignored.
+
+    :param name: Name of the ITU radio material to deregister.
+    """
+    ITU_MATERIALS_PROPERTIES.pop(name, None)
+    ITURadioMaterial.ITU_MATERIAL_COLORS.pop(name, None)

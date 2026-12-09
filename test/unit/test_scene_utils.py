@@ -4,7 +4,6 @@
 #
 
 import gc
-import logging
 import os
 from os.path import join
 import tempfile
@@ -20,7 +19,8 @@ from sionna.rt import load_scene, load_scene_from_string, SceneObject, \
                       RadioMaterial, RadioMaterialBase, ITURadioMaterial, \
                       AbsorberRadioMaterial, Transmitter, Receiver, \
                       register_itu_radio_material, register_radio_material, \
-                      radio_material_registry
+                      deregister_itu_radio_material, \
+                      deregister_radio_material, radio_material_registry
 from sionna.rt import scene as scene_module
 from sionna.rt.scene_utils import extend_scene_with_mesh
 from sionna.rt.radio_materials.itu import ITU_MATERIALS_PROPERTIES
@@ -822,767 +822,217 @@ def test_scene_add_and_remove_input_validation():
         scene.remove("car-mat")
 
 
+def scene_with_material(bsdf_id, bsdf_type="diffuse", bsdf_props=""):
+    """Loads a scene made of two cubes that use a single BSDF"""
+    return load_scene_from_string(f"""
+    <scene version="2.1.0">
+        <bsdf type="{bsdf_type}" id="{bsdf_id}">{bsdf_props}</bsdf>
+        <shape type="cube" id="shape1"><ref name="bsdf" id="{bsdf_id}"/></shape>
+        <shape type="cube" id="shape2"><ref name="bsdf" id="{bsdf_id}"/></shape>
+    </scene>
+    """, merge_shapes=False)
+
+
 def test08_register_itu_radio_material():
-    # Register the material
-    register_itu_radio_material(
-        "custom_unknown_wood",
-        {(0.1, 100.0): (2.5, 0.0, 0.01, 1.0)},
-        (0.2, 0.4, 0.6)
-    )
+    register_itu_radio_material("custom_wood",
+                                {(0.1, 100.0): (2.5, 0.0, 0.01, 1.0)},
+                                (0.2, 0.4, 0.6))
 
-    # 1. Loading with diffuse BSDF without 'itu_' or 'mat-' prefix must fail
-    xml_str_no_prefix = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="custom_unknown_wood"/>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="custom_unknown_wood"/>
-        </shape>
-    </scene>
-    """
-    with pytest.raises(ValueError, match=r".*ITU material names must start with \"itu_\".*"):
-        load_scene_from_string(xml_str_no_prefix)
+    # Visual BSDF named after the ITU material, as exported by Blender
+    for bsdf_id in ("itu_custom_wood", "mat-itu_custom_wood"):
+        rm = scene_with_material(bsdf_id).radio_materials["itu_custom_wood"]
+        assert isinstance(rm, ITURadioMaterial)
+        assert rm.itu_type == "custom_wood"
+        assert dr.allclose(rm.relative_permittivity, 2.5)
+        assert dr.allclose(rm.color, (0.2, 0.4, 0.6))
 
-    # 2. Loading with newer explicit syntax (<bsdf type="itu-radio-material" ...>)
-    xml_str_new_syntax = """
-    <scene version="2.1.0">
-        <bsdf type="itu-radio-material" id="itu_custom_unknown_wood">
-            <string name="type" value="custom_unknown_wood"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="itu_custom_unknown_wood"/>
-        </shape>
-    </scene>
-    """
-    scene1 = load_scene_from_string(xml_str_new_syntax)
-    assert "itu_custom_unknown_wood" in scene1.radio_materials
-    assert isinstance(scene1.radio_materials["itu_custom_unknown_wood"], ITURadioMaterial)
+    # Explicit `itu-radio-material`, with an arbitrary name
+    rm = scene_with_material(
+        "my_wood", "itu-radio-material",
+        '<string name="type" value="custom_wood"/>'
+    ).radio_materials["my_wood"]
+    assert rm.itu_type == "custom_wood"
 
-    # 3. Loading with newer explicit syntax with id without 'itu_' prefix
-    xml_str_new_syntax2 = """
-    <scene version="2.1.0">
-        <bsdf type="itu-radio-material" id="custom_unknown_wood">
-            <string name="type" value="custom_unknown_wood"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="custom_unknown_wood"/>
-        </shape>
-    </scene>
-    """
-    scene2 = load_scene_from_string(xml_str_new_syntax2)
-    assert "custom_unknown_wood" in scene2.radio_materials
-    assert isinstance(scene2.radio_materials["custom_unknown_wood"], ITURadioMaterial)
+    # The scene file can change the color
+    rm = scene_with_material(
+        "itu_custom_wood", bsdf_props='<rgb name="reflectance" value="0.9, 0.1, 0.1"/>'
+    ).radio_materials["itu_custom_wood"]
+    assert dr.allclose(rm.color, (0.9, 0.1, 0.1))
 
-    # 4. Loading with legacy/Blender syntax (<bsdf type="diffuse" id="itu_custom_unknown_wood"/>)
-    xml_str_legacy = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="itu_custom_unknown_wood"/>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="itu_custom_unknown_wood"/>
-        </shape>
-    </scene>
-    """
-    scene3 = load_scene_from_string(xml_str_legacy)
-    assert "itu_custom_unknown_wood" in scene3.radio_materials
-    assert isinstance(scene3.radio_materials["itu_custom_unknown_wood"], ITURadioMaterial)
+    # The `itu_` prefix is required for visual BSDFs
+    with pytest.raises(ValueError, match="must start with \"itu_\""):
+        scene_with_material("custom_wood")
 
-    # 5. Loading with legacy/Blender syntax with 'mat-' prefix (<bsdf type="diffuse" id="mat-itu_custom_unknown_wood"/>)
-    xml_str_legacy_mat = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="mat-itu_custom_unknown_wood"/>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="mat-itu_custom_unknown_wood"/>
-        </shape>
-    </scene>
-    """
-    scene4 = load_scene_from_string(xml_str_legacy_mat)
-    assert "itu_custom_unknown_wood" in scene4.radio_materials
-    # 6. Loading multiple custom material IDs referencing the same ITU material type with different thicknesses
-    xml_str_multiple_ids = """
-    <scene version="2.1.0">
-        <bsdf type="itu-radio-material" id="my_custom_thick_wood">
-            <string name="type" value="custom_unknown_wood"/>
-            <float name="thickness" value="0.25"/>
-        </bsdf>
-        <bsdf type="itu-radio-material" id="my_custom_thin_wood">
-            <string name="type" value="custom_unknown_wood"/>
-            <float name="thickness" value="0.02"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_thick_wood"/>
-        </shape>
-        <shape type="cube" id="shape2">
-            <ref name="bsdf" id="my_custom_thin_wood"/>
-        </shape>
-    </scene>
-    """
-    scene_multiple = load_scene_from_string(xml_str_multiple_ids, merge_shapes=False)
-    assert "my_custom_thick_wood" in scene_multiple.radio_materials
-    assert "my_custom_thin_wood" in scene_multiple.radio_materials
-    mat_thick = scene_multiple.radio_materials["my_custom_thick_wood"]
-    mat_thin = scene_multiple.radio_materials["my_custom_thin_wood"]
-    assert mat_thick.itu_type == "custom_unknown_wood"
-    assert mat_thin.itu_type == "custom_unknown_wood"
-    assert dr.allclose(mat_thick.thickness, 0.25)
-    assert dr.allclose(mat_thin.thickness, 0.02)
+    # A material registered without color gets a random one
+    register_itu_radio_material("no_color", {(0.1, 100.0): (2.0, 0.0, 0.01, 1.0)})
+    rm = scene_with_material("itu_no_color").radio_materials["itu_no_color"]
+    assert len(rm.color) == 3
 
-    # 7. Loading ITU material with XML color override
-    xml_str_color_override = """
-    <scene version="2.1.0">
-        <bsdf type="itu-radio-material" id="itu_custom_unknown_wood">
-            <string name="type" value="custom_unknown_wood"/>
-            <rgb name="color" value="0.9, 0.1, 0.1"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="itu_custom_unknown_wood"/>
-        </shape>
-    </scene>
-    """
-    scene_color = load_scene_from_string(xml_str_color_override)
-    mat_color = scene_color.radio_materials["itu_custom_unknown_wood"]
-    assert dr.allclose(mat_color.color, (0.9, 0.1, 0.1), atol=1e-3)
-
-    # Register material without specifying color (color=None)
-    register_itu_radio_material(
-        "custom_no_color_wood",
-        {(0.1, 100.0): (2.0, 0.0, 0.01, 1.0)}
-    )
-    xml_str_no_color = """
-    <scene version="2.1.0">
-        <bsdf type="itu-radio-material" id="itu_custom_no_color_wood">
-            <string name="type" value="custom_no_color_wood"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="itu_custom_no_color_wood"/>
-        </shape>
-    </scene>
-    """
-    scene_no_color = load_scene_from_string(xml_str_no_color)
-    assert "itu_custom_no_color_wood" in scene_no_color.radio_materials
-    mat_no_color = scene_no_color.radio_materials["itu_custom_no_color_wood"]
-    assert mat_no_color.color is not None
+    # Invalid inputs are rejected
+    for parameters in ({}, {(1.0,): (1.0, 0.0, 0.0, 0.0)},
+                       {(2.0, 1.0): (1.0, 0.0, 0.0, 0.0)},
+                       {(1.0, 2.0): (1.0, 0.0, 0.0)}):
+        with pytest.raises(ValueError, match="`parameters` must map"):
+            register_itu_radio_material("invalid", parameters)
+    with pytest.raises(ValueError, match="`color` must have"):
+        register_itu_radio_material("invalid", {(1.0, 2.0): (1.0, 0., 0., 0.)},
+                                    (0.5, 0.5, 2.0))
+    assert "invalid" not in ITU_MATERIALS_PROPERTIES
 
 
-def test09_register_radio_material():
-    xml_str_unregistered = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm"/>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm"/>
-        </shape>
-    </scene>
-    """
+def test09_deregister_itu_radio_material():
+    register_itu_radio_material("custom_wood",
+                                {(0.1, 100.0): (2.5, 0.0, 0.01, 1.0)},
+                                (0.2, 0.4, 0.6))
+    scene = scene_with_material("itu_custom_wood")
 
-    # Loading without registration must fail because "my_custom_rm" is not a radio material
-    with pytest.raises(ValueError, match=r".*which is not a radio material.*"):
-        load_scene_from_string(xml_str_unregistered)
+    deregister_itu_radio_material("custom_wood")
+    assert "custom_wood" not in ITU_MATERIALS_PROPERTIES
+    assert "custom_wood" not in ITURadioMaterial.ITU_MATERIAL_COLORS
+    with pytest.raises(Exception, match="Invalid ITU material type"):
+        scene_with_material("itu_custom_wood")
 
-    # 1. Loading with new explicit syntax (<bsdf type="radio-material" ...>)
-    custom_mat1 = RadioMaterial(name="my_custom_rm1", relative_permittivity=4.5, conductivity=0.03)
-    register_radio_material(custom_mat1)
-    xml_str_new_syntax = """
-    <scene version="2.1.0">
-        <bsdf type="radio-material" id="my_custom_rm1"/>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm1"/>
-        </shape>
-    </scene>
-    """
-    scene1 = load_scene_from_string(xml_str_new_syntax, merge_shapes=False)
-    assert "my_custom_rm1" in scene1.radio_materials
-    mat1 = scene1.radio_materials["my_custom_rm1"]
-    assert dr.allclose(mat1.relative_permittivity, 4.5)
-    assert dr.allclose(mat1.conductivity, 0.03)
-    assert mat1 is not custom_mat1
-    assert scene1.objects["shape1"].radio_material is mat1
-    radio_material_registry.unregister("my_custom_rm1")
+    # Scenes that are already loaded are not affected
+    assert dr.allclose(
+        scene.radio_materials["itu_custom_wood"].relative_permittivity, 2.5)
 
-    # 2. Loading with legacy/Blender syntax (<bsdf type="diffuse" ...>)
-    custom_mat2 = RadioMaterial(name="my_custom_rm2", relative_permittivity=4.5, conductivity=0.03)
-    register_radio_material(custom_mat2)
-    xml_str_legacy = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm2"/>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm2"/>
-        </shape>
-    </scene>
-    """
-    scene2 = load_scene_from_string(xml_str_legacy, merge_shapes=False)
-    assert "my_custom_rm2" in scene2.radio_materials
-    mat2 = scene2.radio_materials["my_custom_rm2"]
-    assert dr.allclose(mat2.relative_permittivity, 4.5)
-    assert dr.allclose(mat2.conductivity, 0.03)
-    assert mat2 is not custom_mat2
-    radio_material_registry.unregister("my_custom_rm2")
-
-    # 3. Loading with 'mat-' prefix syntax (<bsdf type="diffuse" id="mat-my_custom_rm3"/>)
-    custom_mat3 = RadioMaterial(name="my_custom_rm3", relative_permittivity=4.5, conductivity=0.03)
-    register_radio_material(custom_mat3)
-    xml_str_legacy_mat = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="mat-my_custom_rm3"/>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="mat-my_custom_rm3"/>
-        </shape>
-    </scene>
-    """
-    scene3 = load_scene_from_string(xml_str_legacy_mat, merge_shapes=False)
-    assert "my_custom_rm3" in scene3.radio_materials
-    mat3 = scene3.radio_materials["my_custom_rm3"]
-    assert dr.allclose(mat3.relative_permittivity, 4.5)
-    assert dr.allclose(mat3.conductivity, 0.03)
-    assert mat3 is not custom_mat3
-    radio_material_registry.unregister("my_custom_rm3")
-
-    # 4. Loading custom RadioMaterial with XML color override: the override
-    # must apply to an independent clone of the material, and must NOT
-    # mutate the registered material itself, since it may be shared by
-    # other shapes or scenes.
-    custom_mat4 = RadioMaterial(name="my_custom_rm4", relative_permittivity=4.5, conductivity=0.03, color=(0.1, 0.1, 0.1))
-    register_radio_material(custom_mat4)
-    xml_str_color_override = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm4">
-            <rgb name="reflectance" value="0.8, 0.2, 0.2"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm4"/>
-        </shape>
-    </scene>
-    """
-    scene4 = load_scene_from_string(xml_str_color_override, merge_shapes=False)
-    mat4 = scene4.radio_materials["my_custom_rm4"]
-    assert dr.allclose(mat4.color, (0.8, 0.2, 0.2), atol=1e-3)
-    assert mat4 is not custom_mat4
-    assert dr.allclose(custom_mat4.color, (0.1, 0.1, 0.1), atol=1e-3)
-    radio_material_registry.unregister("my_custom_rm4")
-
-    # 5. Overriding `thickness`, `conductivity`, and `color` of a registered
-    # material directly in the scene file: overrides must apply to an independent
-    # clone of the material without mutating the registered material itself.
-    custom_mat5 = RadioMaterial(name="my_custom_rm5", relative_permittivity=4.5, conductivity=0.03, thickness=0.1, color=(0.1, 0.1, 0.1))
-    register_radio_material(custom_mat5)
-    xml_str_property_overrides = """
-    <scene version="2.1.0">
-        <bsdf type="radio-material" id="my_custom_rm5">
-            <float name="thickness" value="0.35"/>
-            <float name="conductivity" value="0.08"/>
-            <rgb name="color" value="0.7, 0.3, 0.3"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm5"/>
-        </shape>
-    </scene>
-    """
-    scene5 = load_scene_from_string(xml_str_property_overrides, merge_shapes=False)
-    mat5 = scene5.radio_materials["my_custom_rm5"]
-    assert dr.allclose(mat5.thickness, 0.35)
-    assert dr.allclose(mat5.conductivity, 0.08)
-    assert dr.allclose(mat5.relative_permittivity, 4.5)
-    assert dr.allclose(mat5.color, (0.7, 0.3, 0.3), atol=1e-3)
-    # The registered material must remain untouched
-    assert dr.allclose(custom_mat5.thickness, 0.1)
-    assert dr.allclose(custom_mat5.conductivity, 0.03)
-    assert dr.allclose(custom_mat5.color, (0.1, 0.1, 0.1), atol=1e-3)
-    radio_material_registry.unregister("my_custom_rm5")
-
-    # 6. Loading a registered material with no override at all must not
-    # change any of its properties.
-    custom_mat6 = RadioMaterial(name="my_custom_rm6", relative_permittivity=4.5, conductivity=0.03, thickness=0.42, color=(0.3, 0.4, 0.5))
-    register_radio_material(custom_mat6)
-    xml_str_no_override = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm6"/>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm6"/>
-        </shape>
-    </scene>
-    """
-    scene6 = load_scene_from_string(xml_str_no_override, merge_shapes=False)
-    mat6 = scene6.radio_materials["my_custom_rm6"]
-    assert dr.allclose(mat6.thickness, 0.42)
-    assert dr.allclose(mat6.relative_permittivity, 4.5)
-    assert dr.allclose(mat6.conductivity, 0.03)
-    assert dr.allclose(mat6.color, (0.3, 0.4, 0.5), atol=1e-3)
-    assert dr.allclose(custom_mat6.thickness, 0.42)
-    assert dr.allclose(custom_mat6.color, (0.3, 0.4, 0.5), atol=1e-3)
-    radio_material_registry.unregister("my_custom_rm6")
-
-    # 7. Multiple shapes referencing the same BSDF node (through `<ref>`)
-    # that requests overrides must share a single cloned material,
-    # rather than each getting their own, unrelated, clone.
-    custom_mat7 = RadioMaterial(name="my_custom_rm7", relative_permittivity=4.5, conductivity=0.03, color=(0.1, 0.1, 0.1))
-    register_radio_material(custom_mat7)
-    xml_str_shared_override = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm7">
-            <rgb name="reflectance" value="0.2, 0.7, 0.2"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm7"/>
-        </shape>
-        <shape type="cube" id="shape2">
-            <ref name="bsdf" id="my_custom_rm7"/>
-        </shape>
-    </scene>
-    """
-    scene7 = load_scene_from_string(xml_str_shared_override, merge_shapes=False)
-    assert scene7.objects["shape1"].radio_material is scene7.objects["shape2"].radio_material
-    assert dr.allclose(scene7.objects["shape1"].radio_material.color, (0.2, 0.7, 0.2), atol=1e-3)
-    assert dr.allclose(custom_mat7.color, (0.1, 0.1, 0.1), atol=1e-3)
-    radio_material_registry.unregister("my_custom_rm7")
-
-    # 8. Registered `ITURadioMaterial`: overrides must also return an
-    # independent, working, clone.
-    custom_mat8 = ITURadioMaterial(name="my_custom_rm8", itu_type="concrete",
-                                   thickness=0.15, color=(0.1, 0.1, 0.1))
-    register_radio_material(custom_mat8)
-    xml_str_itu_color_override = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm8">
-            <rgb name="reflectance" value="0.4, 0.6, 0.1"/>
-            <float name="thickness" value="0.22"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm8"/>
-        </shape>
-    </scene>
-    """
-    scene8 = load_scene_from_string(xml_str_itu_color_override, merge_shapes=False)
-    mat8 = scene8.radio_materials["my_custom_rm8"]
-    assert isinstance(mat8, ITURadioMaterial)
-    assert mat8.itu_type == "concrete"
-    assert dr.allclose(mat8.thickness, 0.22)
-    assert dr.allclose(mat8.color, (0.4, 0.6, 0.1), atol=1e-3)
-    assert mat8 is not custom_mat8
-    assert dr.allclose(custom_mat8.thickness, 0.15)
-    assert dr.allclose(custom_mat8.color, (0.1, 0.1, 0.1), atol=1e-3)
-    radio_material_registry.unregister("my_custom_rm8")
-
-    # 9. A custom RadioMaterialBase subclass that does not implement
-    # `clone` must raise a clear error when an override is requested.
-    class BareRadioMaterial(RadioMaterialBase):
-        def __init__(self, name):
-            props = mi.Properties("radio-material")
-            props.set_id(name)
-            super().__init__(props)
-
-    custom_mat9 = BareRadioMaterial("my_custom_rm9")
-    register_radio_material(custom_mat9)
-    xml_str_unsupported_override = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm9">
-            <rgb name="reflectance" value="0.4, 0.6, 0.1"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm9"/>
-        </shape>
-    </scene>
-    """
-    with pytest.raises(NotImplementedError, match=r".*does not support cloning.*"):
-        load_scene_from_string(xml_str_unsupported_override, merge_shapes=False)
-    radio_material_registry.unregister("my_custom_rm9")
-
-    # 10. Multiple distinct variations of the same registered material in one scene
-    # must be assigned unique names and registered independently in scene.radio_materials.
-    custom_mat10 = RadioMaterial(name="my_custom_rm10", relative_permittivity=3.0, conductivity=0.01, thickness=0.1)
-    register_radio_material(custom_mat10)
-    xml_str_multi_variations = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm10">
-            <float name="thickness" value="0.1"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm10"/>
-        </shape>
-        <shape type="cube" id="shape2">
-            <bsdf type="diffuse" id="my_custom_rm10">
-                <float name="thickness" value="0.3"/>
-            </bsdf>
-        </shape>
-    </scene>
-    """
-    scene10 = load_scene_from_string(xml_str_multi_variations, merge_shapes=False)
-    assert "my_custom_rm10" in scene10.radio_materials
-    assert "my_custom_rm10_1" in scene10.radio_materials
-    mat10_a = scene10.radio_materials["my_custom_rm10"]
-    mat10_b = scene10.radio_materials["my_custom_rm10_1"]
-    assert dr.allclose(mat10_a.thickness, 0.1)
-    assert dr.allclose(mat10_b.thickness, 0.3)
-    # Both variations derive from the registered material
-    for mat in (mat10_a, mat10_b):
-        assert dr.allclose(mat.relative_permittivity, 3.0)
-        assert dr.allclose(mat.conductivity, 0.01)
-    assert scene10.objects["shape1"].radio_material is mat10_a
-    assert scene10.objects["shape2"].radio_material is mat10_b
-    radio_material_registry.unregister("my_custom_rm10")
-
-    # 11. Shape merging with registered custom radio materials
-    custom_mat11 = RadioMaterial(name="my_custom_rm11", relative_permittivity=3.5, conductivity=0.02)
-    register_radio_material(custom_mat11)
-    xml_str_merge = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="my_custom_rm11">
-            <float name="thickness" value="0.2"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="my_custom_rm11"/>
-        </shape>
-        <shape type="cube" id="shape2">
-            <ref name="bsdf" id="my_custom_rm11"/>
-        </shape>
-    </scene>
-    """
-    scene11 = load_scene_from_string(xml_str_merge, merge_shapes=True)
-    # Shapes sharing the same BSDF should be merged into one shape
-    assert len(scene11.objects) == 1
-    assert "my_custom_rm11" in scene11.radio_materials
-    merged_obj = list(scene11.objects.values())[0]
-    assert dr.allclose(merged_obj.radio_material.thickness, 0.2)
-    radio_material_registry.unregister("my_custom_rm11")
+    # Names that are not registered are ignored
+    deregister_itu_radio_material("custom_wood")
 
 
-def test10_register_radio_material_logging(caplog):
-    custom_mat = RadioMaterial(name="logged_mat", relative_permittivity=3.0, conductivity=0.01)
-    register_radio_material(custom_mat)
-    xml_str = """
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="logged_mat">
+def test10_register_radio_material():
+    # Without registration, the visual BSDF is not a radio material
+    with pytest.raises(ValueError, match="which is not a radio material"):
+        scene_with_material("my_rm")
+
+    registered = RadioMaterial("my_rm", thickness=0.3, relative_permittivity=4.5,
+                               conductivity=0.03, scattering_coefficient=0.2,
+                               xpd_coefficient=0.1,
+                               scattering_pattern="directive", alpha_r=7,
+                               color=(0.1, 0.2, 0.3))
+    register_radio_material(registered)
+    assert radio_material_registry.get("my_rm") is registered
+
+    # The BSDF is replaced by a copy of the registered material, whatever its
+    # type, and with or without the `mat-` prefix added by Blender
+    for bsdf_id, bsdf_type in (("my_rm", "diffuse"), ("mat-my_rm", "twosided"),
+                               ("my_rm", "radio-material")):
+        scene = scene_with_material(bsdf_id, bsdf_type)
+        rm = scene.radio_materials["my_rm"]
+        assert rm is not registered
+        assert type(rm) is RadioMaterial
+        assert scene.objects["shape1"].radio_material is rm
+        assert scene.objects["shape2"].radio_material is rm
+        assert dr.allclose(rm.thickness, 0.3)
+        assert dr.allclose(rm.relative_permittivity, 4.5)
+        assert dr.allclose(rm.conductivity, 0.03)
+        assert dr.allclose(rm.scattering_coefficient, 0.2)
+        assert dr.allclose(rm.xpd_coefficient, 0.1)
+        assert rm.scattering_pattern is registered.scattering_pattern
+        assert dr.allclose(rm.color, (0.1, 0.2, 0.3))
+
+    # The registered material is not used by any scene, and can be registered
+    # again under the same name
+    assert registered.scene is None
+    replacement = RadioMaterial("my_rm", relative_permittivity=2.0)
+    register_radio_material(replacement)
+    rm = scene_with_material("my_rm").radio_materials["my_rm"]
+    assert dr.allclose(rm.relative_permittivity, 2.0)
+
+    # Names reserved for ITU radio materials are rejected
+    for name in ("itu_my_rm", "itu-my_rm"):
+        with pytest.raises(ValueError, match="reserved for ITU"):
+            register_radio_material(RadioMaterial(name))
+
+
+def test11_registered_radio_material_color():
+    register_radio_material(RadioMaterial("my_rm", relative_permittivity=4.5,
+                                          color=(0.1, 0.2, 0.3)))
+
+    # The color is the only property that a scene file can change
+    for pname in ("color", "reflectance", "base_color"):
+        rm = scene_with_material("my_rm", bsdf_props=f"""
+            <rgb name="{pname}" value="0.9, 0.8, 0.7"/>
+            <float name="relative_permittivity" value="9.0"/>
             <float name="thickness" value="0.5"/>
-        </bsdf>
-        <shape type="cube" id="shape1">
-            <ref name="bsdf" id="logged_mat"/>
-        </shape>
-    </scene>
-    """
-    with caplog.at_level(logging.INFO, logger="sionna.rt"):
-        scene = load_scene_from_string(xml_str, merge_shapes=False)
-        assert "logged_mat" in scene.radio_materials
-        assert any("Registered radio material 'logged_mat'" in record.message for record in caplog.records)
-    radio_material_registry.unregister("logged_mat")
+        """).radio_materials["my_rm"]
+        assert dr.allclose(rm.color, (0.9, 0.8, 0.7))
+        assert dr.allclose(rm.relative_permittivity, 4.5)
+        assert dr.allclose(rm.thickness, rt.constants.DEFAULT_THICKNESS)
+
+    # Including when it is set by a nested visual BSDF
+    rm = scene_with_material("mat-my_rm", "twosided", """
+        <bsdf type="diffuse"><rgb name="reflectance" value="0.9, 0.8, 0.7"/></bsdf>
+    """).radio_materials["my_rm"]
+    assert dr.allclose(rm.color, (0.9, 0.8, 0.7))
+
+    # The registered material keeps its color
+    assert dr.allclose(radio_material_registry.get("my_rm").color,
+                       (0.1, 0.2, 0.3))
 
 
-def test11_clone_scattering_pattern():
-    mat = RadioMaterial(name="test_mat", relative_permittivity=3.0, conductivity=0.01)
-    
-    # 1. Clone with string factory name
-    cloned_str = mat.clone(name="test_mat_str", scattering_pattern="lambertian")
-    assert isinstance(cloned_str.scattering_pattern, rt.ScatteringPattern)
+def test12_deregister_radio_material():
+    register_radio_material(RadioMaterial("my_rm", relative_permittivity=4.5))
+    scene = scene_with_material("my_rm")
 
-    # 2. Clone with ScatteringPattern instance
-    sp_instance = mat.scattering_pattern
-    cloned_inst = mat.clone(name="test_mat_inst", scattering_pattern=sp_instance)
-    assert cloned_inst.scattering_pattern is sp_instance
+    deregister_radio_material("my_rm")
+    assert "my_rm" not in radio_material_registry.list()
+    with pytest.raises(ValueError, match="which is not a radio material"):
+        scene_with_material("my_rm")
 
-    # 3. Clone with invalid scattering pattern raises ValueError via setter
-    with pytest.raises(ValueError, match="Not an instance of ScatteringPattern"):
-        mat.clone(name="test_mat_invalid", scattering_pattern=12345)
+    # Scenes that are already loaded are not affected
+    assert dr.allclose(scene.radio_materials["my_rm"].relative_permittivity, 4.5)
 
-    # 4. ITURadioMaterial clone with invalid scattering pattern
-    itu_mat = ITURadioMaterial(name="test_itu", itu_type="concrete", thickness=0.1)
-    with pytest.raises(ValueError, match="Not an instance of ScatteringPattern"):
-        itu_mat.clone(name="test_itu_invalid", scattering_pattern=12345)
+    # Names that are not registered are ignored
+    deregister_radio_material("my_rm")
 
 
-def test12_clone_shallow_parameter_sharing():
-    # Verify that non-overridden properties share differentiable references
-    # in the computation graph, but updating one instance via setter does not
-    # implicitly mutate other distinct cloned instances.
-    sigma = mi.Float(0.1)
-    dr.enable_grad(sigma)
-    mat = RadioMaterial(
-        name="orig_mat",
-        relative_permittivity=3.5,
-        conductivity=sigma,
-        thickness=0.1
-    )
-    # Create two clones sharing conductivity but overriding thickness
-    cloned1 = mat.clone(name="cloned1", thickness=0.5)
-    cloned2 = mat.clone(name="cloned2", thickness=0.8)
+def test13_register_radio_material_classes():
 
-    # 1. Verify gradient backpropagation from cloned1 to mat and cloned2
-    loss = dr.square(cloned1.conductivity - 1.0)
-    dr.backward(loss)
-    # Gradient of (x - 1)^2 at x=0.1 is 2*(0.1 - 1.0) = -1.8
-    assert dr.allclose(dr.grad(mat.conductivity), -1.8, atol=1e-4)
-    assert dr.allclose(dr.grad(cloned1.conductivity), -1.8, atol=1e-4)
-    assert dr.allclose(dr.grad(cloned2.conductivity), -1.8, atol=1e-4)
-
-    # 2. Applying a gradient step on mat re-binds mat.conductivity
-    grad = dr.grad(mat.conductivity)
-    new_val = dr.detach(mat.conductivity - 0.2 * grad)
-    mat.conductivity = new_val
-
-    # mat has the new value (~0.46)
-    assert dr.allclose(mat.conductivity, 0.46, atol=1e-4)
-    # Clones are separate Python objects and retain their original value (0.1)
-    assert dr.allclose(cloned1.conductivity, 0.1, atol=1e-4)
-    assert dr.allclose(cloned2.conductivity, 0.1, atol=1e-4)
-
-    # To update clones for subsequent forward passes, re-bind explicitly:
-    cloned1.conductivity = mat.conductivity
-    assert dr.allclose(cloned1.conductivity, 0.46, atol=1e-4)
-
-
-def test13_registered_material_inline_duplicate_ids():
-    # Inline BSDF nodes can repeat the ID of a registered material. All of
-    # them must resolve to the registered material, and those requesting the
-    # same overrides must share a single clone.
-    register_radio_material(RadioMaterial(name="dup_rm",
-                                          relative_permittivity=4.5,
-                                          conductivity=0.03, thickness=0.1))
-    scene = load_scene_from_string("""
-    <scene version="2.1.0">
-        <shape type="cube" id="s1"><bsdf type="diffuse" id="dup_rm"/></shape>
-        <shape type="cube" id="s2"><bsdf type="diffuse" id="mat-dup_rm"/></shape>
-        <shape type="cube" id="s3"><bsdf type="diffuse" id="dup_rm"/></shape>
-        <shape type="cube" id="s4">
-            <bsdf type="diffuse" id="dup_rm">
-                <float name="thickness" value="0.3"/>
-            </bsdf>
-        </shape>
-    </scene>
-    """, merge_shapes=False)
-    assert set(scene.radio_materials) == {"dup_rm", "dup_rm_1"}
-    mats = [scene.objects[f"s{i}"].radio_material for i in range(1, 5)]
-    assert mats[0] is mats[1] is mats[2] is scene.radio_materials["dup_rm"]
-    assert mats[3] is scene.radio_materials["dup_rm_1"]
-    for mat, thickness in zip(mats, (0.1, 0.1, 0.1, 0.3)):
-        assert dr.allclose(mat.relative_permittivity, 4.5)
-        assert dr.allclose(mat.conductivity, 0.03)
-        assert dr.allclose(mat.thickness, thickness)
-
-
-def test14_registered_material_only_replaces_xml_placeholders():
-    # A fully-specified radio material of a scene that was not loaded from
-    # an XML file must not be replaced by a registered material of same name
-    register_radio_material(RadioMaterial(name="explicit_rm",
-                                          relative_permittivity=4.5,
-                                          conductivity=0.03))
-    mi_scene = mi.load_dict({
-        "type": "scene",
-        "s1": {
-            "type": "cube",
-            "id": "s1",
-            "bsdf": {
-                "type": "radio-material",
-                "id": "explicit_rm",
-                "relative_permittivity": 9.0,
-                "conductivity": 1.0,
-                "thickness": 0.5,
-            },
-        },
-    })
-    scene = rt.Scene(mi_scene)
-    mat = scene.radio_materials["explicit_rm"]
-    assert dr.allclose(mat.relative_permittivity, 9.0)
-    assert dr.allclose(mat.conductivity, 1.0)
-    assert dr.allclose(mat.thickness, 0.5)
-
-
-def test15_registered_material_override_parsing():
-    register_radio_material(RadioMaterial(name="parsed_rm",
-                                          relative_permittivity=4.5,
-                                          conductivity=0.03, thickness=0.1))
-
-    # Mitsuba accepts whitespace-separated RGB values, single-valued RGB
-    # values, parameters declared by `<default>` nodes, and the short names
-    # of the properties
-    scene = load_scene_from_string("""
-    <scene version="2.1.0">
-        <default name="t" value="0.3"/>
-        <default name="gray" value="0.25"/>
-        <bsdf type="diffuse" id="parsed_rm">
-            <rgb name="reflectance" value="0.1 0.2  0.3"/>
-            <float name="thickness" value="$t"/>
-            <float name="eta_r" value="6.0"/>
-        </bsdf>
-        <shape type="cube" id="s1"><ref name="bsdf" id="parsed_rm"/></shape>
-        <shape type="cube" id="s2">
-            <bsdf type="diffuse" id="parsed_rm">
-                <rgb name="reflectance" value="$gray"/>
-            </bsdf>
-        </shape>
-    </scene>
-    """, merge_shapes=False)
-    mat = scene.objects["s1"].radio_material
-    assert dr.allclose(mat.color, (0.1, 0.2, 0.3), atol=1e-3)
-    assert dr.allclose(mat.thickness, 0.3)
-    assert dr.allclose(mat.relative_permittivity, 6.0)
-    assert dr.allclose(mat.conductivity, 0.03)
-    mat = scene.objects["s2"].radio_material
-    assert dr.allclose(mat.color, (0.25, 0.25, 0.25), atol=1e-3)
-    assert dr.allclose(mat.thickness, 0.1)
-
-    # Properties of a `radio-material` node that cannot be applied to the
-    # registered material are refused rather than silently dropped
-    with pytest.raises(TypeError, match=r"unknown properties \['alpha_r'\]"):
-        load_scene_from_string("""
-        <scene version="2.1.0">
-            <bsdf type="radio-material" id="parsed_rm">
-                <float name="conductivity" value="0.5"/>
-                <integer name="alpha_r" value="7"/>
-            </bsdf>
-            <shape type="cube" id="s1"><ref name="bsdf" id="parsed_rm"/></shape>
-        </scene>
-        """)
-
-    # ... unless they are the parameters of the requested scattering pattern
-    scene = load_scene_from_string("""
-    <scene version="2.1.0">
-        <bsdf type="radio-material" id="parsed_rm">
-            <float name="conductivity" value="0.5"/>
-            <string name="scattering_pattern" value="directive"/>
-            <integer name="alpha_r" value="7"/>
-        </bsdf>
-        <shape type="cube" id="s1"><ref name="bsdf" id="parsed_rm"/></shape>
-    </scene>
-    """)
-    mat = scene.radio_materials["parsed_rm"]
-    assert dr.allclose(mat.conductivity, 0.5)
-    assert dr.allclose(mat.relative_permittivity, 4.5)
-    assert isinstance(mat.scattering_pattern, rt.DirectivePattern)
-    assert mat.scattering_pattern.alpha_r == 7
-
-    # Placeholders can also be used in scenes described by dictionaries
-    scene = rt.Scene(mi.load_dict({
-        "type": "scene",
-        "s1": {
-            "type": "cube",
-            "id": "s1",
-            "bsdf": {
-                "type": "registered-radio-material",
-                "id": "parsed_rm",
-                "registered_name": "parsed_rm",
-                "thickness": 0.7,
-            },
-        },
-    }))
-    mat = scene.radio_materials["parsed_rm"]
-    assert dr.allclose(mat.thickness, 0.7)
-    assert dr.allclose(mat.relative_permittivity, 4.5)
-
-    # The visual properties of other BSDF types are ignored
-    scene = load_scene_from_string("""
-    <scene version="2.1.0">
-        <bsdf type="twosided" id="parsed_rm">
-            <bsdf type="principled">
-                <rgb name="base_color" value="0.5, 0.6, 0.7"/>
-                <float name="roughness" value="0.4"/>
-            </bsdf>
-        </bsdf>
-        <shape type="cube" id="s1"><ref name="bsdf" id="parsed_rm"/></shape>
-    </scene>
-    """)
-    mat = scene.radio_materials["parsed_rm"]
-    assert dr.allclose(mat.color, (0.5, 0.6, 0.7), atol=1e-3)
-    assert dr.allclose(mat.relative_permittivity, 4.5)
-
-
-def test16_clone_preserves_class_and_validates_overrides():
-    class CustomRadioMaterial(RadioMaterial):
+    class SubclassedRadioMaterial(RadioMaterial):
         pass
 
-    # Subclasses are cloned as instances of their own class, including when
-    # they are registered and loaded from a scene file
-    custom = CustomRadioMaterial(name="custom_cls_rm",
-                                 relative_permittivity=2.5, conductivity=0.1)
-    assert type(custom.clone(name="other")) is CustomRadioMaterial
-    register_radio_material(custom)
-    absorber = AbsorberRadioMaterial(name="absorber_rm", color=(0.1, 0.2, 0.3))
-    register_radio_material(absorber)
-    scene = load_scene_from_string("""
-    <scene version="2.1.0">
-        <bsdf type="diffuse" id="custom_cls_rm"/>
-        <bsdf type="diffuse" id="absorber_rm"/>
-        <bsdf type="diffuse" id="mat-absorber_rm">
-            <rgb name="reflectance" value="0.9, 0.8, 0.7"/>
-        </bsdf>
-        <shape type="cube" id="s1"><ref name="bsdf" id="custom_cls_rm"/></shape>
-        <shape type="cube" id="s2"><ref name="bsdf" id="absorber_rm"/></shape>
-        <shape type="cube" id="s3"><ref name="bsdf" id="mat-absorber_rm"/></shape>
-    </scene>
-    """, merge_shapes=False)
-    mat = scene.objects["s1"].radio_material
-    assert type(mat) is CustomRadioMaterial
-    assert dr.allclose(mat.relative_permittivity, 2.5)
-
-    # Materials without electromagnetic parameters can be registered as well
-    mat = scene.objects["s2"].radio_material
-    assert type(mat) is AbsorberRadioMaterial
-    assert mat is not absorber
-    assert dr.allclose(mat.color, (0.1, 0.2, 0.3), atol=1e-3)
-    mat = scene.objects["s3"].radio_material
-    assert type(mat) is AbsorberRadioMaterial
-    assert dr.allclose(mat.color, (0.9, 0.8, 0.7), atol=1e-3)
-    assert dr.allclose(absorber.color, (0.1, 0.2, 0.3), atol=1e-3)
-
-    # Unknown overrides are reported as such
-    for mat in (custom, absorber,
-                ITURadioMaterial(name="itu_cls_rm", itu_type="wood")):
-        with pytest.raises(TypeError, match="unknown properties"):
-            mat.clone(bogus=1)
-
-    # The keyword arguments of a scattering pattern selected by name are
-    # forwarded to it
-    cloned = custom.clone(name="directive", scattering_pattern="directive",
-                          alpha_r=7)
-    assert isinstance(cloned.scattering_pattern, rt.DirectivePattern)
-    assert cloned.scattering_pattern.alpha_r == 7
-
-    # Materials that do not implement `clone` raise
-    class BareRadioMaterial(RadioMaterialBase):
-        def __init__(self, name):
-            props = mi.Properties("radio-material")
-            props.set_id(name)
-            super().__init__(props)
-
-    with pytest.raises(NotImplementedError, match="does not support cloning"):
-        BareRadioMaterial("bare_rm").clone()
-
-    # ... unless they list the constructor arguments that are properties
-    class GainRadioMaterial(RadioMaterialBase):
-        cloned_properties = ("g", "color")
-
+    class CustomRadioMaterial(AbsorberRadioMaterial):
         def __init__(self, name, g, color=None):
-            props = mi.Properties("radio-material")
-            props.set_id(name)
-            if color is not None:
-                props["color"] = mi.ScalarColor3f(color)
+            super().__init__(name, color)
             self.g = g
+
+        def clone(self, name=None):
+            return CustomRadioMaterial(name or self.name, self.g, self.color)
+
+    class NotClonableRadioMaterial(RadioMaterialBase):
+        def __init__(self, name):
+            props = mi.Properties("not-clonable-radio-material")
+            props.set_id(name)
             super().__init__(props)
 
-    gain = GainRadioMaterial("gain_rm", g=0.7, color=(0.1, 0.2, 0.3))
-    cloned = gain.clone(name="gain_rm_2", g=0.2)
-    assert type(cloned) is GainRadioMaterial
-    assert (cloned.name, cloned.g) == ("gain_rm_2", 0.2)
-    assert dr.allclose(cloned.color, (0.1, 0.2, 0.3), atol=1e-3)
-    assert gain.g == 0.7
+    # Copies are instances of the class of the registered material
+    for registered in (
+        SubclassedRadioMaterial("my_rm", conductivity=0.5),
+        ITURadioMaterial("my_rm", "glass", thickness=0.2, color=(0., 1., 0.)),
+        AbsorberRadioMaterial("my_rm", color=(0., 1., 0.)),
+        CustomRadioMaterial("my_rm", g=0.7),
+    ):
+        register_radio_material(registered)
+        rm = scene_with_material("my_rm").radio_materials["my_rm"]
+        assert rm is not registered
+        assert type(rm) is type(registered)
+        assert dr.allclose(rm.color, registered.color)
 
-    # Changing the type of an ITU material also changes its default color,
-    # unless a color is explicitly requested
-    wood = ITURadioMaterial(name="itu_color_rm", itu_type="wood")
-    glass = wood.clone(name="itu_color_rm_2", itu_type="glass")
-    assert glass.color == ITURadioMaterial(name="ref", itu_type="glass").color
-    assert glass.color != wood.color
-    red = wood.clone(name="itu_color_rm_3", itu_type="glass",
-                     color=(1., 0., 0.))
-    assert dr.allclose(red.color, (1., 0., 0.))
-    assert wood.clone(name="itu_color_rm_4").color == wood.color
+        clone = registered.clone("other_name")
+        assert clone.name == "other_name"
+        assert registered.name == "my_rm"
 
+    # Parameters are carried over
+    register_radio_material(ITURadioMaterial("my_rm", "glass", thickness=0.2))
+    rm = scene_with_material("my_rm").radio_materials["my_rm"]
+    assert rm.itu_type == "glass"
+    assert dr.allclose(rm.thickness, 0.2)
+    register_radio_material(CustomRadioMaterial("my_rm", g=0.7))
+    assert scene_with_material("my_rm").radio_materials["my_rm"].g == 0.7
 
-def test17_registration_input_validation():
-    # Names starting with "itu_" are reserved for ITU materials
-    for name in ("itu_reserved", "itu-reserved", "mat-itu_reserved"):
-        with pytest.raises(ValueError, match="reserved for ITU"):
-            register_radio_material(RadioMaterial(name=name))
-
-    for parameters in ({}, {(1., 2.): (9., 0.)}, {(2., 1.): (9., 0., 0., 0.)}):
-        with pytest.raises(ValueError, match="`parameters` must map"):
-            register_itu_radio_material("invalid_itu", parameters)
-    with pytest.raises(ValueError, match=r"components in \[0, 1\]"):
-        register_itu_radio_material("invalid_itu",
-                                    {(1., 2.): (9., 0., 0., 0.)},
-                                    color=(2., 3., 4.))
-    assert "invalid_itu" not in ITU_MATERIALS_PROPERTIES
-    assert "invalid_itu" not in ITURadioMaterial.ITU_MATERIAL_COLORS
+    # Materials that do not implement `clone()` cannot be registered
+    deregister_radio_material("my_rm")
+    with pytest.raises(TypeError, match="does not implement `clone\\(\\)`"):
+        register_radio_material(NotClonableRadioMaterial("my_rm"))
+    assert "my_rm" not in radio_material_registry.list()

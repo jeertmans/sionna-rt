@@ -109,67 +109,24 @@ class RadioMaterialBase(mi.BSDF):
             raise ValueError("Color components must be in the range [0, 1]")
         self._color = (float(new_color[0]), float(new_color[1]), float(new_color[2]))
 
-    #: Names of the constructor arguments, other than ``name``, that are also
-    #: properties of the material. :meth:`clone` reads them to build the new
-    #: material. Set to :py:class:`None` if the material cannot be cloned.
-    cloned_properties: Tuple[str, ...] | None = None
-
-    def clone(self,
-              name: str | None = None,
-              **overrides) -> "RadioMaterialBase":
+    def clone(self, name: str | None = None) -> "RadioMaterialBase":
         r"""
-        Returns a new radio material of the same class, identical to this
-        one except for any specified ``overrides``
+        Returns a copy of this radio material
 
-        The new material is built by calling the constructor of the class of
-        this material with ``name`` and the current value of every property
-        listed in :attr:`cloned_properties`, replaced by the value given in
-        ``overrides``, if any. Loading a scene that uses a material registered
-        with :func:`~sionna.rt.register_radio_material` relies on this method,
-        as every scene gets its own clone of the registered material.
+        Loading a scene that uses a material registered with
+        :func:`~sionna.rt.register_radio_material` relies on this method, as
+        every scene gets its own copy of the registered material. The radio
+        materials of Sionna RT implement it. A custom radio material class
+        must implement it for its instances to be registered.
 
-        The radio materials of Sionna RT, and their subclasses that keep the
-        same constructor arguments, can be cloned as is. For a custom radio
-        material class:
+        The copy is shallow: its parameters share their underlying arrays
+        with the ones of this material.
 
-        * Set :attr:`cloned_properties` if the constructor accepts ``name`` and
-          keyword arguments named after properties of the material. This is
-          all that is needed in most cases.
-        * Override this method only if the material cannot be rebuilt that
-          way, e.g., because it has a state that is not set through its
-          constructor.
-
-        This method performs a shallow clone: non-overridden properties
-        share their underlying values and arrays/tensors with the origin
-        material. In differentiable ray tracing, this allows backpropagating
-        gradients from interactions on cloned materials to the shared
-        parameters of the origin material. Note that each clone is an
-        independent object: updating a property on one instance via its
-        setter (e.g., applying a gradient descent step) re-binds that
-        attribute on that instance and does not implicitly re-bind attributes
-        on other clones.
-
-        :param name: Optional new name for the cloned material.
-        :param overrides: Keyword arguments specifying properties to override.
-
-        :raises NotImplementedError: If :attr:`cloned_properties` is
-            :py:class:`None`
-        :raises TypeError: If ``overrides`` contains a name that is not
-            listed in :attr:`cloned_properties`
+        :param name: Name of the copy. Defaults to the name of this material.
         """
-        if self.cloned_properties is None:
-            raise NotImplementedError(
-                f"Radio material \"{self.name}\" (an instance of"
-                f" {type(self).__name__}) does not support cloning. Set"
-                f" `cloned_properties` on {type(self).__name__} to support"
-                " this."
-            )
-        unknown = sorted(set(overrides) - set(self.cloned_properties))
-        if unknown:
-            raise TypeError(f"Cannot override unknown properties {unknown} of"
-                            f" {type(self).__name__}")
-        kwargs = {p: getattr(self, p) for p in self.cloned_properties}
-        return type(self)(name=name or self.name, **(kwargs | overrides))
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement `clone()`"
+        )
 
     @property
     def is_used(self) -> bool:

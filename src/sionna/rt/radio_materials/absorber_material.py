@@ -33,8 +33,6 @@ class AbsorberRadioMaterial(RadioMaterialBase):
         when loading a scene to initialize the radio material.
     """
 
-    cloned_properties = ("color",)
-
     def __init__(self,
                  name: str | None = None,
                  color: Tuple[float, float, float] | None = None,
@@ -50,6 +48,9 @@ class AbsorberRadioMaterial(RadioMaterialBase):
                 props["color"] = mi.ScalarColor3f(color)
 
         super().__init__(props)
+
+    def clone(self, name: str | None = None) -> "AbsorberRadioMaterial":
+        return type(self)(name=name or self.name, color=self.color)
 
     # pylint: disable=unused-argument
     def sample(

@@ -22,12 +22,15 @@ from .scene_object import SceneObject
 from .utils.meshes import remove_mesh_duplicate_vertices
 
 
-# Properties of a registered radio material that can be overridden by a BSDF
-# node of a scene file, and the other names under which they are accepted
-_OVERRIDE_ALIASES = {"reflectance": "color", "base_color": "color",
-                     "eta_r": "relative_permittivity", "sigma": "conductivity",
-                     "s": "scattering_coefficient", "kx": "xpd_coefficient"}
-_OVERRIDES = {"thickness", *_OVERRIDE_ALIASES.values()}
+def _find_color(bsdf: ET.Element) -> str | None:
+    # Returns the user-defined color of a BSDF element, if any.
+    # It seems that ElementTree doesn't support OR conditions in XPath,
+    # so we just do individual queries.
+    for pname in ("color", "reflectance", "base_color"):
+        color_prop = bsdf.find(f".//rgb[@name='{pname}']")
+        if color_prop is not None:
+            return color_prop.get("value")
+    return None
 
 
 def process_xml(xml_string: str,
@@ -63,13 +66,16 @@ def process_xml(xml_string: str,
     # If a BSDF node in the XML scene has a special name starting with
     # `mat-itu_` or `itu_`, we automatically convert that BSDF to an
     # `itu-radio-material` plugin.
+    # If its name is the one of a material registered with
+    # `register_radio_material()`, it is replaced by a copy of that material.
+    # In both cases, the color is the only property of the visual BSDF that
+    # is preserved.
     # All other nodes are left untouched, assuming that they already are
     # radio materials.
     #
     # We don't need to process BSDFs nested in other BSDFs, e.g. a `diffuse`
     # inside of a `twosided`. We just process the outermost BSDF element.
-    registered = set(radio_material_registry.list())
-    seen_bsdf_ids = set()
+    registered = radio_material_registry.list()
     for bsdf in root.findall("./bsdf") + root.findall(".//shape/bsdf"):
         bsdf_type = bsdf.attrib.get("type")
         mat_id = bsdf.attrib.get("id")
@@ -83,14 +89,6 @@ def process_xml(xml_string: str,
                 " or 'id' attribute:\n"
                 + bsdf_string
             )
-
-        # BSDFs nested in shapes can share an ID: make it unique
-        i = 0
-        while mat_id in seen_bsdf_ids:
-            i += 1
-            mat_id = f"{name}_{i}"
-        seen_bsdf_ids.add(mat_id)
-
         if name.startswith("mat-"):
             name = name[4:]
         if name.startswith("itu_") or name.startswith("itu-"):
@@ -104,14 +102,10 @@ def process_xml(xml_string: str,
             if thickness_prop is not None:
                 thickness = float(thickness_prop.get("value", thickness))
 
-            # Preserve user-defined color, if any.
-            # It seems that ElementTree doesn't support OR conditions in XPath,
-            # so we just do individual queries.
-            for pname in ("color", "reflectance", "base_color"):
-                color_prop = bsdf.find(f".//rgb[@name='{pname}']")
-                if color_prop is not None:
-                    props["color"] = ("rgb", color_prop.get("value"))
-                    break
+            # Preserve user-defined color, if any
+            color = _find_color(bsdf)
+            if color is not None:
+                props["color"] = ("rgb", color)
 
             # Read user-defined material type, if any
             itu_type = name[4:]
@@ -132,27 +126,16 @@ def process_xml(xml_string: str,
             for k, (t, v) in props.items():
                 bsdf.append(ET.Element(t, {"name": k, "value": str(v)}))
         elif name in registered:
-            # Replace the BSDF by a placeholder, which is swapped for a clone
-            # of the registered material once the scene is loaded. The
-            # properties it carries override the ones of the registered
-            # material. All the properties of a `radio-material` are kept,
-            # whereas only the known ones are kept from the visual BSDFs
-            # (e.g., `diffuse` or `twosided`), possibly from nested BSDFs.
-            strict = bsdf_type == "radio-material"
-            props = {}
-            for prop in list(bsdf) if strict else list(bsdf.iter())[1:]:
-                pname = prop.attrib.get("name")
-                pname = _OVERRIDE_ALIASES.get(pname, pname)
-                if pname and (strict or pname in _OVERRIDES) \
-                   and pname not in props:
-                    prop.attrib["name"] = pname
-                    props[pname] = prop
+            # Preserve user-defined color, if any
+            color = _find_color(bsdf)
 
             bsdf.clear()
             bsdf.attrib.update(type="registered-radio-material", id=mat_id)
             bsdf.append(ET.Element("string", {"name": "registered_name",
                                               "value": name}))
-            bsdf.extend(props.values())
+            if color is not None:
+                bsdf.append(ET.Element("rgb", {"name": "color",
+                                               "value": color}))
         elif (bsdf_type != "itu-radio-material") \
              and (name in ITU_MATERIALS_PROPERTIES):
             raise ValueError(

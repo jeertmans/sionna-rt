@@ -10,7 +10,6 @@ Scene class, utilities, and example scenes
 from __future__ import annotations
 
 import os
-import logging
 from importlib_resources import files
 from typing import List, Callable
 import contextlib
@@ -25,8 +24,7 @@ import sionna
 from .constants import DEFAULT_FREQUENCY, DEFAULT_BANDWIDTH, \
                        DEFAULT_TEMPERATURE, \
                        DEFAULT_PREVIEW_BACKGROUND_COLOR
-from .radio_materials import RadioMaterialBase, radio_material_registry
-from .radio_materials.radio_material import RegisteredRadioMaterial
+from .radio_materials import RadioMaterialBase
 from .antenna_array import AntennaArray
 from .camera import Camera
 from .preview import Previewer
@@ -36,9 +34,6 @@ from .scene_utils import edit_scene_shapes, process_xml
 from .utils import radio_map_color_mapping
 from .utils.misc import check_mitsuba_variant
 from . import scenes
-
-
-logger = logging.getLogger("sionna.rt")
 
 
 class Scene:
@@ -1082,11 +1077,6 @@ class Scene:
         # List of shapes
         shapes = self._scene.shapes()
 
-        # Clones of the registered radio materials used by the scene, keyed by
-        # registered name and overrides, such that the shapes requesting the
-        # same material share a single instance
-        clones = {}
-
         # Parse all shapes in the scene
         for s in shapes:
 
@@ -1101,21 +1091,6 @@ class Scene:
                     f"Found shape \"{s.id()}\" without an associated radio"
                     " material while loading the scene."
                 )
-
-            # Replace the placeholders of registered radio materials by clones
-            if isinstance(bsdf, RegisteredRadioMaterial):
-                key = (bsdf.registered_name,
-                       tuple(sorted(bsdf.overrides.items())))
-                if key not in clones:
-                    clones[key] = radio_material_registry.get(key[0]).clone(
-                        name=self._get_unique_material_name(key[0]),
-                        **bsdf.overrides)
-                    logger.info("Registered radio material '%s' (derived from"
-                                " '%s' with overrides: %s)", clones[key].name,
-                                key[0], bsdf.overrides)
-                bsdf = clones[key]
-                s.set_bsdf(bsdf)
-
             if not isinstance(bsdf, sionna.rt.RadioMaterialBase):
                 raise ValueError(
                     f"Found shape \"{s.id()}\" with associated material"
@@ -1132,20 +1107,6 @@ class Scene:
 
             # Add a scene object to the scene
             self._add_scene_object(scene_object)
-
-    def _get_unique_material_name(self, base_name: str) -> str:
-        """
-        Returns a unique material name in the scene based on ``base_name``
-
-        :param base_name: Base name of the material.
-        :return: Unique material name.
-        """
-        if not self._is_name_used(base_name):
-            return base_name
-        i = 1
-        while self._is_name_used(f"{base_name}_{i}"):
-            i += 1
-        return f"{base_name}_{i}"
 
     def _add_scene_object(self, scene_object: sionna.rt.SceneObject) -> None:
         r"""
