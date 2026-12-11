@@ -1161,26 +1161,39 @@ reflected and a transmitted path.
 
 Tracing paths can be done as for the previous example.
 
-Registering Custom Radio Materials Before Loading Scenes
-********************************************************
+Registering Custom Radio Materials
+**********************************
 
-When loading scene files (e.g. exported from Blender), shapes may reference
-custom radio materials or new ITU material names.
-To allow Sionna RT to recognize and assign these materials automatically during
-scene loading, you must register them prior to calling
-:func:`~sionna.rt.load_scene`, as loading a scene that references an unknown
-material raises an error. While it is possible to register a custom radio
-material by registering a custom BSDF plugin (see above), it is recommended, for
-simpler use cases, to use the :func:`~sionna.rt.register_radio_material`
-function to register a :class:`~sionna.rt.RadioMaterialBase` instance or the
-:func:`~sionna.rt.register_itu_radio_material` function to register a new ITU
-material.
+There are two ways of using custom radio materials in a scene:
 
-Registering Custom RadioMaterial Instances
-==========================================
+1. Create the material and assign it to the objects of a scene that is already
+   loaded, as shown above.
+2. Register the material, so that scene files can reference it by name. This
+   makes it possible to specify new materials directly when creating a scene,
+   e.g., in Blender, and to use them as soon as the scene is loaded with
+   :func:`~sionna.rt.load_scene`. Loading a scene that references an unknown
+   material raises an error, so the material must be registered **before**
+   calling :func:`~sionna.rt.load_scene`.
 
-You can register a :class:`~sionna.rt.RadioMaterialBase` instance using
-:func:`~sionna.rt.register_radio_material`:
+Besides the :ref:`built-in radio materials <provided-materials>`, a scene file
+can then reference two kinds of registered materials:
+
+* Any custom radio material, registered with
+  :func:`~sionna.rt.register_radio_material`
+  (see :ref:`registering-any-custom-radio-material`).
+* ITU radio materials with new names or updated parameters, registered with
+  :func:`~sionna.rt.register_itu_radio_material`
+  (see :ref:`registering-custom-itu-radio-materials`).
+
+.. _registering-any-custom-radio-material:
+
+Any Custom Radio Material
+=========================
+
+Any :class:`~sionna.rt.RadioMaterialBase` instance, e.g., a
+:class:`~sionna.rt.RadioMaterial`, can be registered using
+:func:`~sionna.rt.register_radio_material`. For materials that follow the ITU
+model, see :ref:`registering-custom-itu-radio-materials` instead.
 
 .. code-block:: python
 
@@ -1213,44 +1226,37 @@ as its ID is the name of the registered material, optionally prefixed by
     </scene>
 
 The name of a registered material must not start with ``itu_`` or ``itu-``, as
-these prefixes are reserved for ITU radio materials.
+these prefixes are reserved for ITU radio materials (use
+:func:`~sionna.rt.register_itu_radio_material` for those).
 
-Registering Instances of Custom Radio Material Classes
-------------------------------------------------------
-
-A registered material is never added to a scene itself. Instead, every scene
-that references it gets its own copy, built by
-:meth:`~sionna.rt.RadioMaterialBase.clone`. A material can therefore only be
-registered if it can be cloned:
-
-* :class:`~sionna.rt.RadioMaterial`, :class:`~sionna.rt.ITURadioMaterial`, and
-  :class:`~sionna.rt.AbsorberRadioMaterial` can be cloned as is, and so can
-  their subclasses that keep the same constructor arguments.
-* A custom class deriving from :class:`~sionna.rt.RadioMaterialBase` must
-  implement :meth:`~sionna.rt.RadioMaterialBase.clone`.
-
-For example, the constructor of the ``EnhancedCustomRadioMaterial`` class
-defined above takes the arguments ``name``, ``g``, and ``color``. A single
-method makes it possible to register instances of this class:
+Every scene that references a registered material gets its own copy of it,
+built with :meth:`~sionna.rt.RadioMaterialBase.clone`. The registered material
+is left untouched, so the same material can be used by several scenes, each
+with a different color (see :ref:`changing-material-color`). Within a single
+scene, however, a registered material is instantiated only once, and all the
+objects that reference it share its color.
+:class:`~sionna.rt.RadioMaterial`, :class:`~sionna.rt.ITURadioMaterial`, and
+:class:`~sionna.rt.AbsorberRadioMaterial` implement it, and so do their
+subclasses that keep the same constructor arguments. A fully custom class
+deriving from :class:`~sionna.rt.RadioMaterialBase` must implement it for its
+instances to be registered. For example, for the
+``EnhancedCustomRadioMaterial`` class defined above:
 
 .. code-block:: python
 
-    class EnhancedCustomRadioMaterial(RadioMaterialBase):
+    def clone(self, name=None):
+        return EnhancedCustomRadioMaterial(name or self.name,
+                                           g=self.g,
+                                           color=self.color)
 
-        ...
+.. _registering-custom-itu-radio-materials:
 
-        def clone(self, name=None):
-            return EnhancedCustomRadioMaterial(name or self.name,
-                                               g=self.g,
-                                               color=self.color)
-
-    register_radio_material(EnhancedCustomRadioMaterial("my_custom_mat", g=0.7))
-
-Registering Custom ITU Radio Materials
-======================================
+ITU Radio Materials
+===================
 
 To define a new ITU material or update parameters of existing ITU materials, use
-:func:`~sionna.rt.register_itu_radio_material`:
+:func:`~sionna.rt.register_itu_radio_material`. If your material does not
+follow the ITU model, see :ref:`registering-any-custom-radio-material` instead.
 
 .. code-block:: python
 
@@ -1267,26 +1273,27 @@ To define a new ITU material or update parameters of existing ITU materials, use
     # Load scene referencing "itu_custom_wood"
     scene = load_scene("my_itu_scene.xml")
 
-In the XML scene file, ITU radio materials can be declared using the explicit
-``type="itu-radio-material"`` syntax, specifying the ITU material name via the
-``type`` property:
+In the XML scene file, a BSDF whose ID starts with ``itu_`` or ``mat-itu_`` is
+automatically converted to an ITU radio material, and the ITU material name is
+the rest of the ID:
 
 .. code-block:: xml
 
     <scene version="2.1.0">
-        <bsdf type="itu-radio-material" id="itu_custom_wood">
-            <string name="type" value="custom_wood"/>
-        </bsdf>
+        <bsdf type="diffuse" id="itu_custom_wood"/>
         <shape type="ply" id="wall">
             <string name="filename" value="wall.ply"/>
             <ref name="bsdf" id="itu_custom_wood"/>
         </shape>
     </scene>
 
-Note that Sionna RT also supports legacy or Blender exported scenes where the
-BSDF element ID starts with ``itu_`` or ``mat-itu_`` (e.g.
-``<bsdf type="diffuse" id="itu_custom_wood"/>``), which is automatically
-converted to an ITU radio material during scene preprocessing.
+The ``itu-radio-material`` BSDF type can also be used explicitly, as in
+``<bsdf type="itu-radio-material" id="itu_custom_wood"/>``. The ITU material
+name can be given by a ``type`` string property
+(``<string name="type" value="custom_wood"/>``) only if it differs from the one
+deduced from the ID.
+
+.. _changing-material-color:
 
 Changing the Color of Materials in Scene Files
 ==============================================
@@ -1310,8 +1317,10 @@ other properties of the node are ignored:
 
 As every scene gets its own copy of the registered material, which is left
 untouched, two scenes can use the same registered material with different
-colors. The same holds for ITU radio materials referenced through the ``itu_``
-or ``mat-itu_`` prefix.
+colors. Within a single scene, a registered material exists only once, so
+referencing it through two BSDF nodes with different colors is not possible
+(loading fails because the material name is already used). The same holds for
+ITU radio materials referenced through the ``itu_`` or ``mat-itu_`` prefix.
 
 Deregistering Radio Materials
 =============================

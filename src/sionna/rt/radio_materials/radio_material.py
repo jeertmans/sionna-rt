@@ -43,7 +43,9 @@ def register_radio_material(rm: RadioMaterialBase) -> None:
     if rm.name.startswith(("itu_", "itu-")):
         raise ValueError(f"Cannot register radio material \"{rm.name}\": names"
                          " starting with \"itu_\" or \"itu-\" are reserved"
-                         " for ITU radio materials")
+                         " for ITU radio materials. To define a custom ITU"
+                         " material, use `register_itu_radio_material()`"
+                         " instead")
     if type(rm).clone is RadioMaterialBase.clone:
         raise TypeError(f"Cannot register radio material \"{rm.name}\":"
                         f" {type(rm).__name__} does not implement `clone()`")
